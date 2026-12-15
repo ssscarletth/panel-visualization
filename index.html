@@ -348,8 +348,7 @@ setInterval(sync,100);
   async function authorize() {
     const verifier = encode(crypto.getRandomValues(new Uint8Array(64)));
     const state = encode(crypto.getRandomValues(new Uint8Array(24)));
-    const flat = new URLSearchParams(location.search).get('mix') === 'flat';
-    sessionStorage.setItem('music-spotify-auth', JSON.stringify({verifier, state, redirectUri, flat, time:Date.now()}));
+    sessionStorage.setItem('music-spotify-auth', JSON.stringify({verifier, state, redirectUri, time:Date.now()}));
     window.saveMusicSession?.();
     const challenge = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
     location.assign('https://accounts.spotify.com/authorize?' + new URLSearchParams({
@@ -364,8 +363,7 @@ setInterval(sync,100);
     if (!query.has('code') && !query.has('error')) return;
     const auth = read('music-spotify-auth');
     sessionStorage.removeItem('music-spotify-auth');
-    const path = location.pathname === '/callback' ? '/room-usb.html' : location.pathname;
-    history.replaceState({}, '', path + (auth?.flat ? '?mix=flat' : ''));
+    history.replaceState({}, '', location.pathname === '/callback' ? '/room-usb.html' : location.pathname);
     try {
       if (!auth || query.get('state') !== auth.state || Date.now()-auth.time > 600000) throw Error('Spotify login could not be verified. Click Start music to try again.');
       if (query.has('error')) throw Error('Spotify permission was not granted. Click Start music to try again.');
@@ -405,11 +403,7 @@ setInterval(sync,100);
         await new Promise((resolve,reject)=>{
           const timer=setTimeout(()=>reject(Error('Spotify could not connect. Reload and try again.')),20000);
           this.player.addListener('ready',({device_id})=>{clearTimeout(timer);this.device=device_id;resolve();});
-          const player=this.player;
-          player.addListener('playback_error',()=>{
-            if(player===this.player && this.intent==='play')void this.checkTrackError();
-          });
-          for(const name of ['initialization_error','authentication_error','account_error']) {
+          for(const name of ['initialization_error','authentication_error','account_error','playback_error']) {
             this.player.addListener(name,({message})=>{clearTimeout(timer);const error=Error(message);reject(error);this.fail(error);});
           }
           this.player.connect().then(ok=>{if(!ok){clearTimeout(timer);reject(Error('Spotify connection failed.'));}}).catch(reject);
@@ -418,28 +412,6 @@ setInterval(sync,100);
         this.poll=setInterval(()=>this.syncState(),500);
       })().finally(()=>this.connection=null);
       return this.connection;
-    }
-    async checkTrackError() {
-      // SDK errors have no track ID. A late event can belong to the previous excerpt.
-      const version=this.version, src=this.src;
-      if(this.confirmedVersion!==version){
-        this.loadErrorAt ??= performance.now();
-        return;
-      }
-      if(this.checkingVersion===version)return;
-      this.checkingVersion=version;
-      const position=this.last?.position;
-      await new Promise(resolve=>setTimeout(resolve,600));
-      if(version!==this.version || src!==this.src)return;
-      const state=await this.player.getCurrentState().catch(()=>null);
-      if(version!==this.version || src!==this.src)return;
-      this.checkingVersion=null;
-      const track=state?.track_window?.current_track;
-      if(this.matches(track,src) && !state.paused && state.position>position)return;
-      this.emit('trackerror');
-    }
-    matches(track,src) {
-      return track?.uri===src || track?.linked_from?.uri===src || track?.linked_from_uri===src;
     }
     async syncState() {
       const version=this.version,src=this.src,epoch=this.seekEpoch;
@@ -460,7 +432,7 @@ setInterval(sync,100);
         this.seekTarget=null;this.paused=true;this.emit('pause');return;
       }
       const track=state.track_window?.current_track;
-      const matches=this.matches(track,this.src);
+      const matches=track?.uri===this.src || track?.linked_from?.uri===this.src || track?.linked_from_uri===this.src;
       const previous=this.last;
       // Seek completion can precede the SDK's position update. Keep the
       // requested position until a matching state arrives (bounded to 2s).
@@ -486,7 +458,7 @@ setInterval(sync,100);
       }
       this.emit(state.paused?'pause':'playing');
     }
-    async play(isCurrent=()=>true) {
+    async play() {
       this.activate();this.intent='play';
       const version=++this.version, src=this.src;
       await initialized;
@@ -495,11 +467,16 @@ setInterval(sync,100);
       if(version!==this.version)return;
       return this.enqueue(async()=>{
         if(version!==this.version)return;
+        // A cached `last` state cannot prove which song Spotify will resume.
+        // Always address the requested URI, and only resume a freshly verified position.
+        const state=await this.player.getCurrentState();
+        if(version!==this.version)return;
+        const track=state?.track_window?.current_track;
+        const matches=track?.uri===src || track?.linked_from?.uri===src || track?.linked_from_uri===src;
         const position=Math.round((this.startTime || 0)*1000);
         this.last=null;this.ended=false;this.paused=true;this.emit('waiting');
         const access=await token();
-        if(version!==this.version || !isCurrent())return;
-        this.loadErrorAt=null;
+        if(version!==this.version)return;
         const response=await fetch('https://api.spotify.com/v1/me/player/play?device_id='+encodeURIComponent(this.device),{
           method:'PUT',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
           body:JSON.stringify({uris:[src],position_ms:position})
@@ -511,18 +488,17 @@ setInterval(sync,100);
         }
         // HTTP success only acknowledges the command. Wait for the actual song.
         const deadline=performance.now()+8000;
-        while(version===this.version && isCurrent() && performance.now()<deadline){
+        while(version===this.version && performance.now()<deadline){
           const actual=await this.player.getCurrentState();
           if(version!==this.version)return;
           const playingTrack=actual?.track_window?.current_track;
-          if(this.matches(playingTrack,src) && !actual.paused){
-            this.confirmedVersion=version;this.accept(actual);return;
-          }
-          if(this.loadErrorAt!=null && performance.now()-this.loadErrorAt>=900)break;
+          const confirmed=playingTrack?.uri===src || playingTrack?.linked_from?.uri===src || playingTrack?.linked_from_uri===src;
+          if(confirmed && !actual.paused){this.accept(actual);return;}
           await new Promise(resolve=>setTimeout(resolve,100));
         }
-        if(version===this.version && isCurrent()){
-          this.emit('trackerror');
+        if(version===this.version){
+          await this.player.pause();
+          throw Error('Playback did not reach the selected song. Click Start music to retry.');
         }
       });
     }
@@ -579,34 +555,6 @@ const tracks=[
 ];
 const trackArtists=["Djo", "Wallows", "The Marías", "Harriette", "how r u", "porch kiss, frans asthma", "wave to earth", "KAIRO", "J. S. Bach, Víkingur Ólafsson", "Chad Lawson", "Erik Satie, Philippe Entremont", "Juan Arenosa", "Ella Langley", "Post Malone, Luke Combs", "Calvin Harris", "Bob Sinclar, Steve Edwards", "Dua Lipa, Grand Theft Auto VI", "Sia", "Green Day", "Joan Jett & the Blackhearts", "Randy Newman", "Kristen Bell, Idina Menzel, Josh Gad, Disney", "Michael Giacchino", "Billy Crystal, John Goodman", "Bård Berg", "KALLITECHNIS, mango heist", "Soul Groove (UK)", "dublon", "Camille Saint-Saëns, Yo-Yo Ma, Kathryn Stott", "Bruno Mars", "Ben E. King", "Dani Offline", "Tyla", "Mariah the Scientist, Kali Uchis", "Young Franco, Kool & The Gang", "Tseba, Cavi", "Purple Disco Machine", "Capri", "Fleetwood Mac", "Darviin", "José y el Toro", "Nylon & Cedar"];
 const pools=[[0, 3, 4, 6, 2, 1, 5], [7, 3, 6, 12, 22, 11, 27], [2, 0, 21, 26, 41, 39, 7, 24], [5, 34, 32, 28, 16, 25, 30], [8, 29, 31, 36, 40, 14, 20, 19], [37, 38, 33, 13, 35, 34, 18, 15, 21]];
-// Per-excerpt Spotify player levels, keyed by stable track IDs across pools.
-const defaultLevel = 0.65;
-const flatMix = new URLSearchParams(location.search).get('mix') === 'flat';
-const trackLevels = new Map([
-  ['0jOnZhF75V68VsBObWx2XO', 1.00], // Carnival of the Animals — The Swan
-
-  ['7iocNjLrxPHLl8njgRlv5U', 0.90], // Married Life
-  ['5xjAxPOn4KQD7pDL0W3toD', 0.90], // Keyboard Concerto — Larghetto
-  ['5bEScnskk29Gv6N8XZsgf3', 0.90], // Reloj Ingrato
-
-  ['3TacLif0liwqJqfGA9R3O5', 0.76], // Golden Coast
-  ['1IyKXXjAunIAt9lAAsb5Ub', 0.76], // need some rest
-  ['2stkLJ0JNcXkIRDNF3ld6c', 0.76], // You've Got a Friend in Me
-  ['4UoYb2HJklHzXbVA5klJGt', 0.76], // Ring in the Season
-
-  ['4VxTzYm00mg82MuoT35Ja7', 0.54], // CHANEL
-  ['0khDw2ii7AzAojy4H7aTcV', 0.54], // Don't Let The Music
-  ['21FIfzHFdjn8oZKUVvCqwf', 0.54], // It's Love
-
-  ['7koaKeYj2Xkw1vItkRUlX4', 0.60], // Go Easy
-  ['1V8s51MOKlmES1Vc9Erm89', 0.60], // peach eyes
-  ['2WGcpz55A2vrvh6foEGCNL', 0.60], // Calling After Me
-  ['3qhlB30KknSejmIvZZLjOD', 0.60], // End of Beginning
-  ['4jTqsgDaffdNH0BMBwhjFv', 0.60], // I Love Rock 'N Roll
-  ['1c0zagykmGPDYuxJeDqZhJ', 0.60], // World Hold On
-  ['6YUTL4dYpB9xZO5qExPf05', 0.60], // Summer
-  ['6L89mwZXSOwYl76YXfX13s', 0.60], // Basket Case
-]);
 const bags=pools.map(()=>[]);
 let preferred=[];
 let requestedByPanel=false;
@@ -625,35 +573,13 @@ if(index<0)index=bag.findIndex(id=>id!==last);
 preferred=[];if(index<0){bag.length=0;return pick();}return bag.splice(index,1)[0];}
 async function fade(to,ms=150){if(!audio.player)return;const from=await audio.player.getVolume();for(let i=1;i<=5;i++){await audio.player.setVolume(from+(to-from)*i/5);await wait(ms/5);}}
 function stop(error){running=false;pending=false;revision++;clearTimeout(timer);audio.pause();draw();message.textContent=error||'Paused';}
-let activeId=-1, retryId=null, failures=0, retried=false;
-function recoverTrack(){
-  if(!running || pending || activeId<0)return;
-  const id=activeId;
-  activeId=-1;
-  clearTimeout(timer);
-  const rev=++revision;
-  if(++failures>=6){
-    stop('Spotify could not play several tracks. Click Start music to reconnect.');
-    return;
-  }
-  retryId=retried ? null : id;
-  if(retried)last=id;
-  message.textContent=(retried?'Skipping · ':'Retrying · ')+tracks[id][0];
-  timer=setTimeout(()=>{
-    if(!running || revision!==rev)return;
-    pending=true;void drain();
-  },retried?700:450);
-}
 async function drain(){
 if(busy)return;busy=true;
-try{while(running&&pending){pending=false;const rev=revision;const fromPanel=requestedByPanel;
-retried=retryId!==null;
-const id=retryId??pick();retryId=null;
-message.textContent='Loading · '+tracks[id][0];await fade(0);
+try{while(running&&pending){pending=false;const rev=revision;const fromPanel=requestedByPanel;const id=pick();
+message.textContent='Changing music…';await fade(0);
 if(!running)break;if(rev!==revision)continue;
 audio.src='spotify:track:'+tracks[id][1];audio.startTime=Number.isFinite(offsets[id])?offsets[id]:30;
-activeId=id;
-await audio.play(()=>running && rev===revision);
+await audio.play();
 if(!running){audio.pause();break;}
 if(rev!==revision)continue;
 const nowPlaying=document.getElementById('now-playing-title');
@@ -666,13 +592,7 @@ document.getElementById('now-playing-artist').textContent=' · '+artist;
 document.getElementById('playlist-badge').title=title+' · '+artist;
 }
 current=id;last=id;offset.value=audio.startTime;trackLabel.textContent=tracks[id][0];link.href='https://open.spotify.com/track/'+tracks[id][1];
-const target=flatMix ? defaultLevel : trackLevels.get(tracks[id][1]) ?? defaultLevel;
-try{await fade(target);}
-catch(error){
-  if(!running || rev!==revision)continue;
-  if(target===defaultLevel)throw error;
-  await audio.player.setVolume(defaultLevel);
-}
+await fade(.65);
 if(!running){audio.pause();break;}if(rev!==revision)continue;
 message.textContent='Playing · '+(band+1)+'/'+pools.length;
 if(fromPanel){
@@ -683,7 +603,7 @@ clearTimeout(timer);timer=setTimeout(request,8000);
 catch(error){stop(error.message||'Spotify playback failed. Try Start music again.');}
 finally{busy=false;}
 }
-function request(source){if(!running)return;activeId=-1;retryId=null;failures=0;requestedByPanel=source==='panel';clearTimeout(timer);revision++;pending=true;void drain();}
+function request(source){if(!running)return;requestedByPanel=source==='panel';clearTimeout(timer);revision++;pending=true;void drain();}
 start.onclick=()=>{if(location.protocol==='file:'){message.innerHTML='Open <a href="http://127.0.0.1:8000/room-usb.html">the music demo</a> to connect Spotify.';return;}
 if(running){stop();return;}audio.activate();running=true;draw();request();};
 another.onclick=request;
@@ -695,7 +615,6 @@ window.addEventListener('intention:panel-another',()=>{
   request('panel');
 });
 window.addEventListener('intention:commit',e=>{const previous=band;band=e.detail.band;if(e.detail.bandChanged){preferred=pools[band].filter(id=>!pools[previous].includes(id));request();}});
-audio.addEventListener('trackerror',recoverTrack);
 audio.addEventListener('error',()=>stop(audio.error?.message||'Spotify connection failed.'));
 audio.addEventListener('ended',request);
 offset.onchange=()=>{if(current<0)return;const value=Number(offset.value);if(!Number.isFinite(value)||value<0||value>600)return;offsets[current]=value;try{localStorage.setItem('room-song-offsets',JSON.stringify(offsets))}catch{}message.textContent='Saved for next playback';};
