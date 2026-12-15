@@ -555,33 +555,6 @@ const tracks=[
 ];
 const trackArtists=["Djo", "Wallows", "The Marías", "Harriette", "how r u", "porch kiss, frans asthma", "wave to earth", "KAIRO", "J. S. Bach, Víkingur Ólafsson", "Chad Lawson", "Erik Satie, Philippe Entremont", "Juan Arenosa", "Ella Langley", "Post Malone, Luke Combs", "Calvin Harris", "Bob Sinclar, Steve Edwards", "Dua Lipa, Grand Theft Auto VI", "Sia", "Green Day", "Joan Jett & the Blackhearts", "Randy Newman", "Kristen Bell, Idina Menzel, Josh Gad, Disney", "Michael Giacchino", "Billy Crystal, John Goodman", "Bård Berg", "KALLITECHNIS, mango heist", "Soul Groove (UK)", "dublon", "Camille Saint-Saëns, Yo-Yo Ma, Kathryn Stott", "Bruno Mars", "Ben E. King", "Dani Offline", "Tyla", "Mariah the Scientist, Kali Uchis", "Young Franco, Kool & The Gang", "Tseba, Cavi", "Purple Disco Machine", "Capri", "Fleetwood Mac", "Darviin", "José y el Toro", "Nylon & Cedar"];
 const pools=[[0, 3, 4, 6, 2, 1, 5], [7, 3, 6, 12, 22, 11, 27], [2, 0, 21, 26, 41, 39, 7, 24], [5, 34, 32, 28, 16, 25, 30], [8, 29, 31, 36, 40, 14, 20, 19], [37, 38, 33, 13, 35, 34, 18, 15, 21]];
-// Per-excerpt Spotify player levels, keyed by stable track IDs across pools.
-const defaultLevel = 0.65;
-const trackLevels = new Map([
-  ['0jOnZhF75V68VsBObWx2XO', 1.00], // Carnival of the Animals — The Swan
-
-  ['7iocNjLrxPHLl8njgRlv5U', 0.90], // Married Life
-  ['5xjAxPOn4KQD7pDL0W3toD', 0.90], // Keyboard Concerto — Larghetto
-  ['5bEScnskk29Gv6N8XZsgf3', 0.90], // Reloj Ingrato
-
-  ['3TacLif0liwqJqfGA9R3O5', 0.76], // Golden Coast
-  ['1IyKXXjAunIAt9lAAsb5Ub', 0.76], // need some rest
-  ['2stkLJ0JNcXkIRDNF3ld6c', 0.76], // You've Got a Friend in Me
-  ['4UoYb2HJklHzXbVA5klJGt', 0.76], // Ring in the Season
-
-  ['4VxTzYm00mg82MuoT35Ja7', 0.54], // CHANEL
-  ['0khDw2ii7AzAojy4H7aTcV', 0.54], // Don't Let The Music
-  ['21FIfzHFdjn8oZKUVvCqwf', 0.54], // It's Love
-
-  ['7koaKeYj2Xkw1vItkRUlX4', 0.60], // Go Easy
-  ['1V8s51MOKlmES1Vc9Erm89', 0.60], // peach eyes
-  ['2WGcpz55A2vrvh6foEGCNL', 0.60], // Calling After Me
-  ['3qhlB30KknSejmIvZZLjOD', 0.60], // End of Beginning
-  ['4jTqsgDaffdNH0BMBwhjFv', 0.60], // I Love Rock 'N Roll
-  ['1c0zagykmGPDYuxJeDqZhJ', 0.60], // World Hold On
-  ['6YUTL4dYpB9xZO5qExPf05', 0.60], // Summer
-  ['6L89mwZXSOwYl76YXfX13s', 0.60], // Basket Case
-]);
 const bags=pools.map(()=>[]);
 let preferred=[];
 let requestedByPanel=false;
@@ -619,7 +592,7 @@ document.getElementById('now-playing-artist').textContent=' · '+artist;
 document.getElementById('playlist-badge').title=title+' · '+artist;
 }
 current=id;last=id;offset.value=audio.startTime;trackLabel.textContent=tracks[id][0];link.href='https://open.spotify.com/track/'+tracks[id][1];
-await fade(trackLevels.get(tracks[id][1]) ?? defaultLevel);
+await fade(.65);
 if(!running){audio.pause();break;}if(rev!==revision)continue;
 message.textContent='Playing · '+(band+1)+'/'+pools.length;
 if(fromPanel){
