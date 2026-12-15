@@ -234,12 +234,8 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f7f9fc}bod
 #calibration-hint,#music-control label,#music-control small,#music-control a{display:block;margin-top:8px}
 #music-control summary{cursor:pointer}
 #music-control input{width:55px}
-#level-editor{margin:12px 0;padding:10px 0;border-block:1px solid #0002}
-#music-control #level-editor label{margin:0;display:flex;align-items:center;gap:5px}
-#music-control #song-percent{box-sizing:border-box;width:57px;margin-left:auto;padding:3px 2px;text-align:right;font:inherit;font-variant-numeric:tabular-nums;border:1px solid #0003;border-radius:5px;background:transparent;color:inherit}
-#music-control #song-level{width:100%;margin:9px 0 6px;accent-color:#772635;cursor:pointer}
-#level-row{display:flex;align-items:center;justify-content:space-between;gap:4px}
-#usb-dock #level-reset{padding:3px 8px;font-size:11px}
+#music-control #song-percent{font:inherit;font-variant-numeric:tabular-nums}
+#level-status,#saved-levels{font-size:11px;color:#6c6961}
 #saved-levels{margin-top:8px}
 #level-list{margin:8px 0 0;padding:0;list-style:none}
 #level-list li{display:flex;justify-content:space-between;gap:8px;padding:4px 0;line-height:1.3}
@@ -604,19 +600,14 @@ panel.innerHTML=`<details><summary>Music settings</summary>
 <p id="music-message" role="status">Spotify Premium · 8-second excerpts</p>
 <button id="music-another" type="button" disabled>Try another</button>
 <small id="clip-track">Start music to adjust this track.</small>
-<div id="level-editor">
-  <label>Track volume <input id="song-percent" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="—" disabled> %</label>
-  <input id="song-level" aria-label="Track volume slider" type="range" min="0" max="100" step="1" value="65" disabled>
-  <div id="level-row"><span id="level-status" role="status">Saves in this browser</span><button id="level-reset" type="button" disabled>Reset</button></div>
-  <details id="saved-levels" hidden><summary id="level-count"></summary><ul id="level-list"></ul></details>
-</div>
+<label>Volume <input id="song-percent" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="—" disabled> % <span id="level-status" role="status"></span></label>
 <label>Clip starts at <input id="clip-start" type="number" min="0" max="600" value="30"> seconds</label>
-<a id="music-track" target="_blank" rel="noopener">Open in Spotify</a></details>`;
+<a id="music-track" target="_blank" rel="noopener">Open in Spotify</a>
+<details id="saved-levels" hidden><summary id="level-count"></summary><ul id="level-list"></ul></details></details>`;
 document.getElementById('dock-options').appendChild(panel);
 const start=document.getElementById('music-start'),another=panel.querySelector('#music-another'),message=panel.querySelector('#music-message'),offset=panel.querySelector('#clip-start'),trackLabel=panel.querySelector('#clip-track'),link=panel.querySelector('#music-track');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const percent=panel.querySelector('#song-percent'), slider=panel.querySelector('#song-level');
-const resetLevel=panel.querySelector('#level-reset'), levelStatus=panel.querySelector('#level-status');
+const percent=panel.querySelector('#song-percent'),levelStatus=panel.querySelector('#level-status');
 const saved=panel.querySelector('#saved-levels'), list=panel.querySelector('#level-list');
 const mixKey='panel-visualization:track-percent:v1';
 const edits=new Map();
@@ -645,13 +636,12 @@ function showEdits(){
 function syncLevel(){
   if(current<0)return;
   const key=tracks[current][1];
-  percent.value=slider.value=String(level(key));
-  resetLevel.textContent='Reset '+baseline(key)+'%';
-  resetLevel.disabled=percent.disabled||!edits.has(key);
-  levelStatus.textContent=!persistent?'Not saved to disk':edits.has(key)?'Saved in this browser':'Default';
+  percent.value=String(level(key));
+  levelStatus.textContent=!persistent?'Not saved to disk':edits.has(key)?'Saved':'';
 }
 function lockLevel(){
-  percent.disabled=slider.disabled=resetLevel.disabled=true;
+  commitNumber();
+  percent.disabled=true;
   volumeRevision++;
 }
 function changeLevel(value){
@@ -667,14 +657,24 @@ function changeLevel(value){
     if(version===volumeRevision&&running)await audio.player.setVolume(value/100);
   }).catch(()=>{if(version===volumeRevision)levelStatus.textContent='Retry on next play';});
 }
-slider.oninput=()=>changeLevel(Number(slider.value));
-percent.oninput=()=>{
+let entryTimer=null;
+function commitNumber(){
+  if(entryTimer===null)return;
+  clearTimeout(entryTimer);entryTimer=null;
   const v=percent.valueAsNumber;
   if(Number.isInteger(v)&&v>=0&&v<=100)changeLevel(v);
+  else syncLevel();
+}
+percent.oninput=()=>{
+  clearTimeout(entryTimer);
+  levelStatus.textContent='';
+  const v=percent.valueAsNumber;
+  entryTimer=Number.isInteger(v)&&v>=0&&v<=100 ? setTimeout(commitNumber,300) : null;
 };
-percent.onblur=syncLevel;
-percent.onkeydown=e=>{if(e.key==='Enter')percent.blur();};
-resetLevel.onclick=()=>{if(current>=0)changeLevel(baseline(tracks[current][1]));};
+percent.onchange=percent.onblur=()=>{commitNumber();syncLevel();};
+percent.onfocus=()=>percent.select();
+percent.onkeydown=e=>{if(e.key==='Enter'){commitNumber();percent.blur();}};
+window.addEventListener('pagehide',commitNumber);
 showEdits();
 function draw(){start.textContent=running?'Pause music':'Start music';another.disabled=!running;}
 function pick(){let bag=bags[band];if(!bag.length){bag.push(...pools[band]);for(let i=bag.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[bag[i],bag[j]]=[bag[j],bag[i]];}}
@@ -682,7 +682,7 @@ let index=bag.findIndex(id=>id!==last&&preferred.includes(id));
 if(index<0)index=bag.findIndex(id=>id!==last);
 preferred=[];if(index<0){bag.length=0;return pick();}return bag.splice(index,1)[0];}
 async function fade(to,ms=150){if(!audio.player)return;const from=await audio.player.getVolume();for(let i=1;i<=5;i++){await audio.player.setVolume(from+(to-from)*i/5);await wait(ms/5);}}
-function stop(error){running=false;pending=false;revision++;clearTimeout(timer);audio.pause();draw();message.textContent=error||'Paused';if(current>=0){percent.disabled=slider.disabled=false;syncLevel();}}
+function stop(error){running=false;commitNumber();pending=false;revision++;clearTimeout(timer);audio.pause();draw();message.textContent=error||'Paused';if(current>=0){percent.disabled=false;syncLevel();}}
 async function drain(){
 if(busy)return;busy=true;
 try{while(running&&pending){pending=false;const rev=revision;const fromPanel=requestedByPanel;const id=pick();
@@ -705,7 +705,7 @@ current=id;last=id;offset.value=audio.startTime;trackLabel.textContent=tracks[id
 syncLevel();
 await fade(level(tracks[id][1])/100);
 if(!running){audio.pause();break;}if(rev!==revision)continue;
-percent.disabled=slider.disabled=false;syncLevel();
+percent.disabled=false;syncLevel();
 message.textContent='Playing · '+(band+1)+'/'+pools.length;
 if(fromPanel){
   panel.querySelector('#panel-result').textContent='Last panel selection · '+tracks[id][0];
